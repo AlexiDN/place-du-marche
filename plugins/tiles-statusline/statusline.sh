@@ -3,23 +3,25 @@
 #   left:   model | context | session (5h) | week | cache timer
 #   center: what is running right now (MCP call, skill in use)
 #   right:  plugins and MCP servers loaded in the context
+# Without rate limits the session/week gauges give way to a cost: the session cost (pay-per-token API),
+# or the key spend / max budget when ANTHROPIC_BASE_URL is a LiteLLM proxy.
 # Wraps to two lines when the terminal is too narrow.
 # Options come from the mod's /config entries, passed as TSL_* environment variables.
 STYLE=${TSL_STYLE:-plain} BAR=${TSL_BAR:-smooth} BAR_WIDTH=${TSL_BAR_WIDTH:-10}
 SHOW_RESETS=${TSL_SHOW_RESETS:-true} CACHE_TTL=${TSL_CACHE_TTL:-3600} ICONS=${TSL_ICONS:-true}
 SPACING=${TSL_SPACING:-1} SOFT_RIGHT=${TSL_SOFT_RIGHT:-true} SHOW_BUILTIN_MCP=${TSL_SHOW_BUILTIN_MCP:-true}
-SEGMENTS=${TSL_SEGMENTS-"model context session week cache"}
+SEGMENTS=${TSL_SEGMENTS-"model context session week cost cache"}
 SEGMENTS_CENTER=${TSL_SEGMENTS_CENTER-"active"} SEGMENTS_RIGHT=${TSL_SEGMENTS_RIGHT-"plugins mcp"}
 
 in=$(cat)
 now=$(date +%s)
-IFS=$'\x1f' read -r model model_id ctx five five_reset week week_reset transcript project_dir pc_warm pc_expires pc_ttl < <(jq -r '[
+IFS=$'\x1f' read -r model model_id ctx five five_reset week week_reset transcript project_dir pc_warm pc_expires pc_ttl cost < <(jq -r '[
   .model.display_name // "?", (.model.id // "" | sub("\\[.*\\]$"; "")),
   (.context_window.used_percentage // ""),
   (.rate_limits.five_hour.used_percentage // ""), (.rate_limits.five_hour.resets_at // ""),
   (.rate_limits.seven_day.used_percentage // ""), (.rate_limits.seven_day.resets_at // ""),
   (.transcript_path // ""), (.workspace.project_dir // .cwd // ""),
-  (.prompt_cache.warm // "" | tostring), (.prompt_cache.expires_at // ""), (.prompt_cache.ttl // "")] | map(tostring) | join("\u001f")' <<<"$in")
+  (.prompt_cache.warm // "" | tostring), (.prompt_cache.expires_at // ""), (.prompt_cache.ttl // ""), (.cost.total_cost_usd // "")] | map(tostring) | join("\u001f")' <<<"$in")
 
 # ---- palette (truecolor) ----
 fg() { printf '\e[38;2;%d;%d;%dm' "$1" "$2" "$3"; }
@@ -27,7 +29,7 @@ bg() { printf '\e[48;2;%d;%d;%dm' "$1" "$2" "$3"; }
 R=$'\e[0m' BOLD=$'\e[1m'
 TRACK="62 66 88" MUTED="128 134 160" TEXT="205 210 230" DARK="20 22 32" DARK_MUTED="48 50 66"
 INK=$DARK INK_MUTED=$DARK_MUTED   # tile text colors, switched to light on soft tiles
-ACTIVE_RGB="250 140 200" PLUGINS_RGB="150 200 220" MCP_RGB="180 180 235"
+ACTIVE_RGB="250 140 200" PLUGINS_RGB="150 200 220" MCP_RGB="180 180 235" COST_RGB="240 200 100"
 TILES=false; [[ $STYLE == powerline ]] && TILES=true
 
 # Health RGB for a "badness" 0..100: green -> yellow -> orange -> red, interpolated.
@@ -55,7 +57,7 @@ model_rgb() {
 icon() { [[ $ICONS == true ]] || return
   case $1 in model) printf '🤖 ' ;; context) printf '🧠 ' ;; session) printf '⏳ ' ;; week) printf '📅 ' ;;
              cache) printf '⚡ ' ;; cold) printf '🧊 ' ;; plugins) printf '🧩 ' ;; mcp) printf '🔌 ' ;;
-             skill) printf '📘 ' ;; call) printf '🔧 ' ;; esac; }
+             *cost) printf '💰 ' ;; skill) printf '📘 ' ;; call) printf '🔧 ' ;; esac; }
 label() { $TILES && printf '%s%s%s ' "$(fg $INK)$BOLD" "$(icon "$1")" "$1" || printf '%s%s%s ' "$(fg $MUTED)" "$(icon "$1")" "$1"; }
 value() { $TILES && printf '%s' "$(fg $INK)$BOLD" || printf '%s' "$(fg ${2:-$(heat_rgb "$1")})$BOLD"; }
 # A number: on main tiles, a dark chip with the value in its health color (max contrast); else colored text.
@@ -165,6 +167,7 @@ color_model()   { model_rgb; }
 color_active()  { echo $ACTIVE_RGB; }
 color_plugins() { echo $PLUGINS_RGB; }
 color_mcp()     { echo $MCP_RGB; }
+color_cost()    { echo $COST_RGB; }
 
 gauge() { # label pct [reset_epoch]
   [[ -z $2 ]] && { printf '%s--' "$(label "$1")"; return; }
@@ -178,8 +181,33 @@ seg_model() {
   $TILES && printf '%s%s%s%s' "$(fg $INK)" "$BOLD" "$i" "$model" || printf '%s%s%s%s' "$(fg $(model_rgb))" "$BOLD" "$i" "$model"
 }
 seg_context() { gauge context "$ctx"; }
-seg_session() { gauge session "$five" "$five_reset"; }
-seg_week()    { gauge week "$week" "$week_reset"; }
+has_limits() { [[ -n $five || -n $week ]]; }
+seg_session() { has_limits && gauge session "$five" "$five_reset"; }
+seg_week()    { has_limits && gauge week "$week" "$week_reset"; }
+# LiteLLM: spend, budget and budget reset of the API key, from GET /key/info (cached 30 s; the script runs every second).
+litellm_key() { # prints "spend max_budget|- reset_iso" or nothing
+  local base=${ANTHROPIC_BASE_URL%/} key=${ANTHROPIC_AUTH_TOKEN:-$ANTHROPIC_API_KEY}
+  [[ -n $base && -n $key && $base != *anthropic.com* ]] || return
+  local f=${XDG_CACHE_HOME:-$HOME/.cache}/tiles-statusline-litellm.json
+  if [[ ! -f $f ]] || (( now - $(stat -c %Y "$f") > 30 )); then
+    mkdir -p "${f%/*}"; curl -fsS -m 2 -H "Authorization: Bearer $key" "$base/key/info" >"$f.tmp" 2>/dev/null \
+      && mv "$f.tmp" "$f" || { rm -f "$f.tmp"; : >>"$f"; touch "$f"; }
+  fi
+  jq -r '.info | select(.spend != null) | "\(.spend) \(.max_budget // "-") \(.budget_reset_at // "")"' "$f" 2>/dev/null
+}
+seg_cost() {
+  has_limits && return
+  local spend max reset name=session
+  read -r spend max reset < <(litellm_key) && [[ -n $spend ]] && name=key || { spend=$cost max="" reset=""; }
+  [[ $max == - ]] && max=""
+  [[ -n $spend ]] || return
+  local rs=""; [[ $SHOW_RESETS == true && -n $reset ]] && rs=$(printf '%s ↻ %s' "$(dim)" "$(until_str "$(date -d "$reset" +%s)")")
+  if [[ -n $max ]]; then   # budget: spend/max, colored by how much is used
+    local pct; pct=$(awk -v s="$spend" -v m="$max" 'BEGIN{printf "%d", (m > 0) ? s * 100 / m : 0}')
+    $TILES && printf '%s%s%s' "$(label "$name cost")" "$(bar "$pct" "$(fg $INK)")" "$(num "$pct" "$(printf '$%.2f/$%.2f' "$spend" "$max")")$rs" \
+      || printf '%s%s%s%s' "$(label "$name cost")" "$(bar "$pct" "$(fg $(heat_rgb "$pct"))")" "$(num "$pct" "$(printf '$%.2f/$%.2f' "$spend" "$max")")" "$rs"
+  else printf '%s%s%s' "$(label "$name cost")" "$(value 0 "$COST_RGB")$(printf '$%.2f' "$spend")" "$rs"; fi
+}
 seg_cache() {
   [[ -z $cache_left ]] && { printf '%s--' "$(label cache)"; return; }
   ((cache_left == 0)) && { printf '%s%scache cold' "$(value 100)" "$( [[ $ICONS == true ]] && icon cold || printf '❄ ')"; return; }

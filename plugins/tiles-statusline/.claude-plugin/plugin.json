@@ -58,8 +58,8 @@
     "segments": {
       "type": "string",
       "title": "Status line left segments",
-      "description": "In order, among: model context session week cache",
-      "default": "model context session week cache"
+      "description": "In order, among: model context session week cost cache",
+      "default": "model context session week cost cache"
     },
     "segmentsCenter": {
       "type": "string",

@@ -40,6 +40,7 @@ async function refresh($: EngineInterface): Promise<void> {
       model: { id: model, display_name: prettyModel(model) },
       context_window: { used_percentage: usage.context.percent },
       rate_limits: { five_hour: limit('five_hour'), seven_day: limit('seven_day') },
+      cost: { total_cost_usd: usage.cost?.usd },
       transcript_path: info.transcriptPath,
       workspace: { project_dir: root },
     }

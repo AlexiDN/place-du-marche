@@ -2,14 +2,21 @@
 
 A colored, self-updating status line for Claude Code, under the prompt.
 
-```
-🤖 Opus 5.5 │ 🧠 context ██▏░░░░░░░ 22% │ ⏳ session ████████░░ 81% ↻ 2h10m │ 📅 week ██▎░░░░░░░ 23% ↻ 3d11h │ ⚡ cache █████████▉ 59:46
-                                   📘 my-skill  🔧 gitlab › get_pipeline
-                                                         🧩 plugins dev-tools · tiles-statusline │ 🔌 mcp github · gitlab
-```
+<img src="../../images/statusline-subscription.png" alt="Subscription: session and week limits" />
+
+Without a subscription Claude Code reports no 5-hour or weekly limits, and the two gauges give way to a cost.
+
+Pay-per-token API key: the cost of the current session.
+
+<img src="../../images/statusline-token.png" alt="Pay-per-token API key: session cost" />
+
+[LiteLLM](https://docs.litellm.ai) proxy (`ANTHROPIC_BASE_URL` pointing at it): the total spend of your key, read from
+the proxy's `/key/info` (refreshed every 30 s). When the key has a budget, a gauge shows `spend/max_budget` and the time left before the budget resets:
+
+<img src="../../images/statusline-litellm.png" alt="LiteLLM: key spend, budget and reset" />
 
 - **Left**: the model, the context window fill, the 5-hour session and weekly rate limits (with the time left
-  before each resets) and a prompt cache countdown.
+  before each resets, or the session or key cost when there are no limits) and a prompt cache countdown.
 - **Center, live**: the MCP call running right now, and the skills used in the current turn.
 - **Right**: the plugins enabled in your settings and the MCP servers whose tools are loaded in the session (servers still waiting for a sign-in are left out).
 
@@ -56,7 +63,7 @@ Everything is set from `/config`, under the `Status line …` entries; a change 
 | Status line spacing | blank lines above the line and between its rows | `1` |
 | Status line quiet right tiles | dimmer plugin and MCP tiles, so the gauges stand out | on |
 | Status line built-in MCP servers | show the MCP servers that come with Claude Code and claude.ai (`ide`, `easel`, Claude Docs) in the MCP tile | on |
-| Status line left / center / right segments | which segments each zone shows, in order: `model context session week cache` / `active` / `plugins mcp` | all |
+| Status line left / center / right segments | which segments each zone shows, in order: `model context session week cost cache` / `active` / `plugins mcp` | all |
 | Status line cache lifetime (s) | `3600` (1 h) or `300` (5 min) | `3600` |
 
 ## How it works
